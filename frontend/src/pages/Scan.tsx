@@ -1,3 +1,4 @@
+import { SharedPoolPanel } from "@/components/SharedPoolPanel";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, Undo2, PackageMinus, Package, Send, CheckCircle2, AlertTriangle,
@@ -781,6 +782,10 @@ export function Scan({ projectId, onExit }: Props) {
             )}
           </Card>
 
+          {p.shared_pool_id ? <Card><CardHead title="Seriya rejasi bo'yicha qoldiq" />
+            <p>Qutilarga joylanishi kerak: {state.missing_km.count} KM · {state.missing_box.count} quti</p>
+            <p className="text-sm text-muted mt-2">Barcha seriyalar bo'yicha qolgan kodlar umumiy loyiha panelida ko'rsatiladi.</p>
+          </Card> : <>
           <MissingPanel
             title="Skanerlanmagan KM kodlar"
             count={state.missing_km.count}
@@ -794,6 +799,7 @@ export function Scan({ projectId, onExit }: Props) {
             preview={state.missing_box.preview}
             emptyMessage="Barcha yuklangan quti kodlari ishlatilgan"
           />
+          </>}
         </div>
 
         {/* RIGHT â€” closed boxes + finalize */}
@@ -803,6 +809,7 @@ export function Scan({ projectId, onExit }: Props) {
                        onFetchContents={(boxId) => api.boxContents(projectId, boxId)}
                        onRemoveCode={admin ? removeCodeFromBox : undefined} />
 
+          {p.shared_pool_id && <SharedPoolPanel projectId={projectId} />}
           {admin ? (
           <Card>
             <CardHead title="Yakunlash" right={

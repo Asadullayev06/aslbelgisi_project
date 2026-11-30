@@ -23,13 +23,14 @@ interface Props {
 }
 
 export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFromExisting }: Props) {
+  const [sharedMode, setSharedMode] = useState(false);
   const isAdditional = !!(presetName || presetProduct);
   const [name, setName]                     = useState(presetName || "");
   const [productName, setProductName]       = useState(presetProduct || "");
   // Dropdown mode only: list of existing (name, product) pairs plus, per pair,
   // the series strings already in that group (for the duplicate warning).
   const [existing, setExisting]             = useState<
-    { name: string; product_name: string; series: string[] }[] | null
+    { name: string; product_name: string; series: string[]; shared_pool_id?: number | null }[] | null
   >(null);
   const [pickedKey, setPickedKey]           = useState<string>("");
   const [totalBoxes, setTotalBoxes]         = useState<number>(42);
@@ -47,15 +48,15 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
 
   // Dropdown mode: load the existing loyihas once so admin can pick one.
   useEffect(() => {
-    if (!pickFromExisting || isAdditional) return;
+
     let cancelled = false;
     api.listProjects().then((rows: ProjectSummary[]) => {
       if (cancelled) return;
-      const groups = new Map<string, { name: string; product_name: string; series: string[] }>();
+      const groups = new Map<string, { name: string; product_name: string; series: string[]; shared_pool_id?: number | null }>();
       for (const p of rows) {
         const key = `${p.name}::${p.product_name}`;
         let g = groups.get(key);
-        if (!g) { g = { name: p.name, product_name: p.product_name, series: [] }; groups.set(key, g); }
+        if (!g) { g = { name: p.name, product_name: p.product_name, series: [], shared_pool_id: p.shared_pool_id }; groups.set(key, g); }
         if (p.series) g.series.push(p.series);
       }
       const list = Array.from(groups.values())
@@ -79,6 +80,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
     if (g) { setName(g.name); setProductName(g.product_name); }
     else   { setName(""); setProductName(""); }
   }
+  const inheritedPool = existing?.find(g => g.name === name.trim() && g.product_name === productName.trim())?.shared_pool_id;
   const dropdownLocked = pickFromExisting && !!pickedKey;
 
   const fullBoxes  = Math.max(0, totalBoxes - (hasLoose ? 1 : 0));
@@ -138,7 +140,8 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
         total_boxes: totalBoxes, per_box: perBox,
         has_loose: hasLoose, loose_qty: hasLoose ? looseQty : 0,
         series: series.trim(),
-        km_codes_text: kmText, box_codes_text: boxText,
+        km_codes_text: inheritedPool ? "" : kmText, box_codes_text: inheritedPool ? "" : boxText,
+        shared_pool: sharedMode, shared_pool_id: inheritedPool || undefined,
       });
       onCreated(state.project.id);
     } catch (e: any) {
@@ -276,8 +279,13 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
         </div>
       </Card>
 
+      <div className="mb-4 rounded-xl border border-accent/30 bg-surface p-4">
+        {inheritedPool ? <p className="text-accent font-semibold">Bu seriya loyiha umumiy KM va SSCC ro'yxatidan foydalanadi. Qayta yuklash kerak emas. Boshqa seriyada ishlatilgan kod rad etiladi.</p> :
+        <label className="flex items-start gap-3"><input type="checkbox" checked={sharedMode} onChange={e => setSharedMode(e.target.checked)} disabled={isAdditional || !!pickedKey} /><span><b>Loyiha darajasida umumiy KM va SSCC ro'yxati</b><br /><span className="text-sm text-muted">Yangi loyiha uchun: barcha seriyalarning kodlarini bir marta yuklang. Keyingi seriyalar shu ro'yxatdan foydalanadi. Belgilanmasa, hozirgi alohida ro'yxat tartibi saqlanadi.</span></span></label>}
+      </div>
+      {!inheritedPool && <>
       <div className="mb-3 rounded-lg border border-border bg-surface2/40 p-3 text-xs text-muted">
-        <b className="text-text">Ikkalasi ham ixtiyoriy.</b>{" "}
+        <b className="text-text">{sharedMode ? "Umumiy loyiha: ikkala ro'yxat ham majburiy. Barcha seriyalar uchun jami kodlarni yuklang." : "Ikkalasi ham ixtiyoriy."}</b>{" "}
         Agar KM ro'yxati yuklansangiz — skanerlashda faqat ro'yxatdagi
         kodlar qabul qilinadi. Agar SSCC ro'yxati yuklansangiz — quti
         yopilganda faqat ro'yxatdagi SSCC ishlaydi. Bo'sh qoldirsangiz —
@@ -287,7 +295,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <CardHead
-            title="KM kodlar ro'yxati (ixtiyoriy)"
+            title={sharedMode ? "Loyiha uchun barcha KM kodlar (majburiy)" : "KM kodlar ro'yxati (ixtiyoriy)"}
             right={
               <>
                 <Badge tone={kmLoaded === 0 ? "neutral"
@@ -314,7 +322,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
 
         <Card>
           <CardHead
-            title="Quti (SSCC) kodlari (ixtiyoriy)"
+            title={sharedMode ? "Loyiha uchun barcha SSCC kodlar (majburiy)" : "Quti (SSCC) kodlari (ixtiyoriy)"}
             right={
               <>
                 <Badge tone={boxLoaded === 0 ? "neutral"
@@ -340,6 +348,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
         </Card>
       </div>
 
+      </>}
       <div className="mt-6 flex items-center justify-between gap-3">
         <div className="text-sm text-muted flex items-center gap-3">
           <PackageOpen className="size-4" /> {totalBoxes} quti

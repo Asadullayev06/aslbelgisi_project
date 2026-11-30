@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session
 
 from ..auth import current_user, require_admin
 from ..db import get_session
-from ..models import BoxPool, KmPool, Project, User
+from ..models import BoxPool, KmPool, Project, User, SharedPool, SharedPoolCode
+from ..services.shared_pools import lock_pool, parse_manifest, summary as shared_summary
+from sqlalchemy import func
 from pydantic import BaseModel, Field
 from sqlalchemy import delete as sa_delete
 
@@ -98,13 +100,45 @@ def create_project(
     if body.has_loose and body.loose_qty <= 0:
         raise HTTPException(400, "loose paket uchun dona sonini kiriting")
 
-    km_codes,  km_warns  = parse_pool_text(body.km_codes_text)
-    box_codes, box_warns = parse_box_pool_text(body.box_codes_text)
+    existing_pool = sess.execute(select(SharedPool).where(
+        SharedPool.name == body.name.strip(), SharedPool.product_name == body.product_name.strip())).scalar_one_or_none()
+    pool = None
+    if body.shared_pool_id or existing_pool:
+        pool = lock_pool(sess, body.shared_pool_id or existing_pool.id)
+        if (pool.name, pool.product_name) != (body.name.strip(), body.product_name.strip()):
+            raise HTTPException(400, "Umumiy loyiha nomi va mahsulot mos emas")
+        if body.km_codes_text.strip() or body.box_codes_text.strip():
+            raise HTTPException(400, "Bu loyihada kodlar umumiy. Seriyaga alohida ro'yxat yuklamang")
+        if sess.scalar(select(Project.id).where(Project.shared_pool_id == pool.id, Project.series == body.series.strip()).limit(1)):
+            raise HTTPException(400, "Bu seriya umumiy loyihada allaqachon mavjud")
+        km_codes, box_codes = [], []
+    elif body.shared_pool:
+        if sess.scalar(select(Project.id).where(Project.name == body.name.strip(), Project.product_name == body.product_name.strip(), Project.mode == "aggregation").limit(1)):
+            raise HTTPException(400, "Mavjud alohida seriyalar o'zgartirilmaydi. Umumiy kodlar uchun yangi loyiha nomini kiriting")
+        km_codes = parse_manifest(body.km_codes_text, "km")
+        box_codes = parse_manifest(body.box_codes_text, "sscc")
+        if not km_codes or not box_codes:
+            raise HTTPException(400, "Umumiy loyiha uchun KM va SSCC ro'yxatlarining ikkalasi ham majburiy")
+        pool = SharedPool(name=body.name.strip(), product_name=body.product_name.strip())
+        sess.add(pool); sess.flush()
+        _bulk_insert_ignore(sess, SharedPoolCode,
+            [{"pool_id":pool.id,"kind":kind,"code":c} for kind, codes in (("km",km_codes),("sscc",box_codes)) for c in codes],
+            ["pool_id","kind","code"])
+    else:
+        km_codes, _ = parse_pool_text(body.km_codes_text)
+        box_codes, _ = parse_box_pool_text(body.box_codes_text)
 
     full_boxes = body.total_boxes - (1 if body.has_loose else 0)
     if full_boxes < 0:
         raise HTTPException(400, "total_boxes noto'g'ri")
     planned_km = full_boxes * body.per_box + (body.loose_qty if body.has_loose else 0)
+
+    if pool:
+        members = list(sess.execute(select(Project).where(Project.shared_pool_id == pool.id)).scalars())
+        totals = dict(sess.execute(select(SharedPoolCode.kind, func.count()).where(
+            SharedPoolCode.pool_id == pool.id).group_by(SharedPoolCode.kind)).all())
+        if planned_km + sum(p.planned_km for p in members) > totals.get("km", 0) or body.total_boxes + sum(p.total_boxes for p in members) > totals.get("sscc", 0):
+            raise HTTPException(400, "Seriyalar rejasi umumiy KM yoki SSCC sonidan oshib ketdi")
 
     # Empty pools are now ALLOWED — an "open" project. The scanning path
     # detects the missing pool per-project and auto-registers codes on the
@@ -141,14 +175,15 @@ def create_project(
         status="active",
         # Stay in "open" mode forever if no manifest was uploaded — the
         # scan path auto-registers unknown codes for these projects.
-        open_km_pool=not km_codes,
-        open_box_pool=not box_codes,
+        open_km_pool=not pool and not km_codes,
+        open_box_pool=not pool and not box_codes,
+        shared_pool_id=pool.id if pool else None,
         created_by=u.id,
     )
     sess.add(project)
     sess.flush()
 
-    if km_codes:
+    if km_codes and not pool:
         # KmPool's unique is (project_id, km_code, series) since migration
         # 0005 — include series explicitly so the ON CONFLICT can find it.
         # Aggregation projects always use series='' (the empty-string
@@ -157,7 +192,7 @@ def create_project(
             sess, KmPool,
             [{"project_id": project.id, "km_code": c, "series": ""} for c in km_codes],
             ["project_id", "km_code", "series"])
-    if box_codes:
+    if box_codes and not pool:
         _bulk_insert_ignore(
             sess, BoxPool,
             [{"project_id": project.id, "sscc": s} for s in box_codes],
@@ -262,6 +297,20 @@ def update_project(project_id: int, body: ProjectPatch,
     p = sess.get(Project, project_id)
     if p is None:
         raise HTTPException(404, "loyiha topilmadi")
+    if not p.shared_pool_id and p.mode == "aggregation":
+        target_pool = sess.scalar(select(SharedPool.id).where(
+            SharedPool.name == (body.name.strip() if body.name is not None else p.name),
+            SharedPool.product_name == (body.product_name.strip() if body.product_name is not None else p.product_name)))
+        if target_pool:
+            raise HTTPException(400, "Alohida seriyani nom o'zgartirish orqali umumiy loyihaga ko'chirib bo'lmaydi")
+    if p.shared_pool_id:
+        lock_pool(sess, p.shared_pool_id)
+        if (body.name is not None and body.name.strip() != p.name) or (body.product_name is not None and body.product_name.strip() != p.product_name):
+            raise HTTPException(400, "Umumiy loyiha nomi seriya orqali o'zgartirilmaydi")
+        if body.series is not None and not body.series.strip():
+            raise HTTPException(400, "Seriya bo'sh bo'lishi mumkin emas")
+        if body.series is not None and sess.scalar(select(Project.id).where(Project.shared_pool_id == p.shared_pool_id, Project.id != p.id, Project.series == body.series.strip()).limit(1)):
+            raise HTTPException(400, "Seriya takrorlanmoqda")
     if body.name is not None:
         n = body.name.strip()
         if not n:
@@ -291,6 +340,11 @@ def delete_project(project_id: int,
     p = sess.get(Project, project_id)
     if p is None:
         raise HTTPException(404, "loyiha topilmadi")
+    if p.shared_pool_id:
+        lock_pool(sess, p.shared_pool_id)
+        # Never erase used shared identities and make them reusable elsewhere.
+        if p.status != "active" or sess.scalar(select(KmPool.id).where(KmPool.project_id == p.id, KmPool.status != "pending").limit(1)) or sess.scalar(select(BoxPool.id).where(BoxPool.project_id == p.id, BoxPool.status == "used").limit(1)):
+            raise HTTPException(400, "Ishlatilgan umumiy kodlari bor seriyani o'chirib bo'lmaydi")
     sess.delete(p)
     sess.commit()
     return None
@@ -310,3 +364,25 @@ async def parse_file(
     else:
         codes, warns = parse_box_file(name, raw)
     return ParseFileResult(kind=kind, codes=codes, warnings=warns, count=len(codes))
+
+
+@router.get("/{project_id}/shared-pool")
+def shared_pool_status(project_id: int, sess: Session = Depends(get_session), _u: User = Depends(current_user)):
+    p = sess.get(Project, project_id)
+    if p is None or not p.shared_pool_id: raise HTTPException(404, "Umumiy kodlar loyihasi topilmadi")
+    # Keep counts consistent with concurrent scan transactions.
+    lock_pool(sess, p.shared_pool_id)
+    return shared_summary(sess, p.shared_pool_id)
+
+@router.get("/{project_id}/shared-pool/remaining")
+def shared_pool_remaining(project_id: int, kind: Literal["km", "sscc"], sess: Session = Depends(get_session), _u: User = Depends(current_user)):
+    from fastapi.responses import Response
+    p = sess.get(Project, project_id)
+    if p is None or not p.shared_pool_id: raise HTTPException(404, "Umumiy kodlar loyihasi topilmadi")
+    members = select(Project.id).where(Project.shared_pool_id == p.shared_pool_id)
+    model, column, done = (KmPool, KmPool.km_code, "aggregated") if kind == "km" else (BoxPool, BoxPool.sscc, "used")
+    used = select(column).where(model.project_id.in_(members), model.status == done)
+    rows = sess.execute(select(SharedPoolCode.code).where(SharedPoolCode.pool_id == p.shared_pool_id,
+        SharedPoolCode.kind == kind, ~SharedPoolCode.code.in_(used)).order_by(SharedPoolCode.code)).scalars()
+    return Response("\n".join(rows), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="remaining_{kind}.txt"'})

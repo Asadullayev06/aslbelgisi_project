@@ -164,6 +164,23 @@ def _scan_sscc(sess: Session, project_id: int, user_id: int, sscc: str,
             .on_conflict_do_nothing(index_elements=["project_id", "sscc"])
         )
 
+    # Plan-limit checks — held by FOR UPDATE on project.
+    full_closed = int(sess.execute(
+        select(func.count(Box.id)).where(Box.project_id == project_id,
+                                         Box.is_loose == False)  # noqa: E712
+    ).scalar_one())
+    loose_closed = int(sess.execute(
+        select(func.count(Box.id)).where(Box.project_id == project_id,
+                                         Box.is_loose == True)   # noqa: E712
+    ).scalar_one())
+
+    if ob.is_loose and loose_closed >= 1:
+        return _err("loose quti allaqachon yopilgan")
+    if (not ob.is_loose) and full_closed >= _plan_full_boxes(project):
+        return _err(f"rejadagi to'liq qutilar soni ({_plan_full_boxes(project)}) "
+                    "to'ldi - loose rejimga o'ting yoki finalize qiling")
+
+
     # Claim SSCC atomically.
     got = sess.execute(
         update(BoxPool)
@@ -185,22 +202,6 @@ def _scan_sscc(sess: Session, project_id: int, user_id: int, sscc: str,
                         "Uni Sozlash bosqichida yuklang.")
         return _err(f"bu quti kodi allaqachon ishlatilgan: {sscc}")
 
-    # Plan-limit checks — held by FOR UPDATE on project.
-    full_closed = int(sess.execute(
-        select(func.count(Box.id)).where(Box.project_id == project_id,
-                                         Box.is_loose == False)  # noqa: E712
-    ).scalar_one())
-    loose_closed = int(sess.execute(
-        select(func.count(Box.id)).where(Box.project_id == project_id,
-                                         Box.is_loose == True)   # noqa: E712
-    ).scalar_one())
-
-    if ob.is_loose and loose_closed >= 1:
-        return _err("loose quti allaqachon yopilgan")
-    if (not ob.is_loose) and full_closed >= _plan_full_boxes(project):
-        return _err(f"rejadagi to'liq qutilar soni ({_plan_full_boxes(project)}) "
-                    "to'ldi - loose rejimga o'ting yoki finalize qiling")
-
     # Commit the box. SAVEPOINT, not a plain try/except: this runs inside a
     # batch, and a bare sess.rollback() here would throw away every KM claimed
     # earlier in the same request.
@@ -213,6 +214,8 @@ def _scan_sscc(sess: Session, project_id: int, user_id: int, sscc: str,
             sess.add(box)
             sess.flush()
     except IntegrityError:
+        sess.execute(update(BoxPool).where(BoxPool.id == got).values(
+            status="pending", used_by=None, used_at=None))
         # Race for the loose slot: ux_boxes_one_loose caught it.
         return _err("loose quti allaqachon yopilgan")
 
@@ -271,6 +274,11 @@ def _claim_km_run(sess: Session, project: Project, user_id: int, ob: OpenBox,
     """
     cap   = _effective_capacity(project, ob)
     count = _open_box_count(sess, ob.id)
+    if project.shared_pool_id:
+        # A finished series must not reserve another series' remaining codes.
+        used = sess.scalar(select(func.count(KmPool.id)).where(
+            KmPool.project_id == project.id, KmPool.status.in_(("claimed", "aggregated")))) or 0
+        cap = min(cap, count + max(0, project.planned_km - used))
 
     # In-burst duplicates: the same code twice in one batch is a double scan,
     # and only the first can be claimed.
@@ -390,6 +398,14 @@ def scan_batch(sess: Session, project_id: int, user_id: int,
                        [(r, "", "err", "loyiha faol emas") for r in raws])
         return out
 
+    if project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, project.shared_pool_id)
+        # Re-read after waiting for another series/operator to commit.
+        sess.refresh(project)
+        if project.status != "active":
+            return [_err("loyiha faol emas") for _ in raws]
+
     # Classify everything up front, then walk it as runs of KM separated by
     # SSCCs. Each run is claimed in bulk; each SSCC closes the box.
     parsed: list[tuple[int, str, str, str]] = []      # (idx, kind, raw, code)
@@ -404,6 +420,10 @@ def scan_batch(sess: Session, project_id: int, user_id: int,
                 results[i] = _err(str(e))
         else:
             results[i] = _err(f"tanib bo'lmadigan skaner: {raw[:40]}")
+
+    if project.shared_pool_id:
+        from .shared_pools import prepare_scans
+        parsed = prepare_scans(sess, project, parsed, results)
 
     is_inventory = (project.mode == "inventory")
 
@@ -774,6 +794,13 @@ def _inv_scan_sscc(sess: Session, project_id: int, user_id: int, sscc: str
 # undo / discard / loose toggle / delete box
 # ═════════════════════════════════════════════════════════════
 def undo_last(sess: Session, project_id: int, user_id: int) -> dict:
+    shared_project = sess.get(Project, project_id)
+    if shared_project and shared_project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, shared_project.shared_pool_id)
+        sess.refresh(shared_project)
+        if shared_project.status != "active":
+            return _err("loyiha faol emas")
     ob = sess.execute(
         select(OpenBox).where(OpenBox.project_id == project_id,
                               OpenBox.user_id == user_id)
@@ -823,6 +850,13 @@ def undo_last(sess: Session, project_id: int, user_id: int) -> dict:
 
 
 def discard_open(sess: Session, project_id: int, user_id: int) -> dict:
+    shared_project = sess.get(Project, project_id)
+    if shared_project and shared_project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, shared_project.shared_pool_id)
+        sess.refresh(shared_project)
+        if shared_project.status != "active":
+            return _err("loyiha faol emas")
     ob = sess.execute(
         select(OpenBox).where(OpenBox.project_id == project_id,
                               OpenBox.user_id == user_id)
@@ -850,6 +884,13 @@ def discard_open(sess: Session, project_id: int, user_id: int) -> dict:
 
 
 def set_loose_mode(sess: Session, project_id: int, user_id: int, on: bool) -> dict:
+    shared_project = sess.get(Project, project_id)
+    if shared_project and shared_project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, shared_project.shared_pool_id)
+        sess.refresh(shared_project)
+        if shared_project.status != "active":
+            return _err("loyiha faol emas")
     project = sess.get(Project, project_id)
     if project is None or not project.has_loose:
         return _err("bu loyihada loose paket yo'q")
@@ -881,6 +922,13 @@ def remove_code_from_box(sess: Session, project_id: int, box_id: int,
     against a race with any concurrent scan (aggregated rows are read-only
     to the scan path, so this is belt-and-braces).
     """
+    shared_project = sess.get(Project, project_id)
+    if shared_project and shared_project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, shared_project.shared_pool_id)
+        sess.refresh(shared_project)
+        if shared_project.status != "active":
+            return _err("loyiha faol emas")
     project = sess.get(Project, project_id)
     if project is None:
         return _err("loyiha topilmadi")
@@ -944,6 +992,13 @@ def delete_pending_pool_code(sess: Session, project_id: int,
     if the scanner wins, our rowcount is 0 and we return a clear error.
     Never deletes an already-aggregated or in-progress row.
     """
+    shared_project = sess.get(Project, project_id)
+    if shared_project and shared_project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, shared_project.shared_pool_id)
+        sess.refresh(shared_project)
+        if shared_project.status != "active":
+            return _err("loyiha faol emas")
     project = sess.get(Project, project_id)
     if project is None:
         return _err("loyiha topilmadi")
@@ -969,6 +1024,13 @@ def delete_pending_pool_code(sess: Session, project_id: int,
 
 
 def delete_box(sess: Session, project_id: int, box_id: int) -> dict:
+    shared_project = sess.get(Project, project_id)
+    if shared_project and shared_project.shared_pool_id:
+        from .shared_pools import lock_pool
+        lock_pool(sess, shared_project.shared_pool_id)
+        sess.refresh(shared_project)
+        if shared_project.status != "active":
+            return _err("loyiha faol emas")
     box = sess.get(Box, box_id)
     if box is None or box.project_id != project_id:
         return _err("quti topilmadi")

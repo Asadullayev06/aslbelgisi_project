@@ -174,6 +174,15 @@ def build_state(sess: Session, project_id: int, user_id: int) -> ScanState:
         .where(BoxPool.project_id == project_id, BoxPool.status == "pending")
     ).scalar_one())
 
+    if project.shared_pool_id:
+        # Shared missing identities belong to the group, not to this series.
+        total_km = project.planned_km
+        pending_km = max(0, total_km - scanned_km)
+        missing_km_count = max(0, total_km - aggregated_km)
+        missing_km_rows = []
+        missing_box_count = max(0, project.total_boxes - full_closed - int(loose_closed))
+        missing_box_rows = []
+
     # Inventory-only: distinct list of uploaded series names.
     inv_series: list[str] = []
     if is_inventory:
@@ -188,6 +197,7 @@ def build_state(sess: Session, project_id: int, user_id: int) -> ScanState:
 
     plan = ProjectPlan(
         id=project.id, name=project.name, product_name=project.product_name,
+        shared_pool_id=project.shared_pool_id,
         total_boxes=project.total_boxes, per_box=project.per_box,
         has_loose=project.has_loose, loose_qty=project.loose_qty,
         status=project.status, mode=project.mode or "aggregation",

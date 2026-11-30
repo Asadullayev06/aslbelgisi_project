@@ -15,6 +15,8 @@ class OkMsg(BaseModel):
 
 # ── projects ────────────────────────────────────────────────
 class ProjectCreate(BaseModel):
+    shared_pool: bool = False
+    shared_pool_id: int | None = None
     name: str = Field(min_length=1)
     product_name: str = Field(min_length=1)
     total_boxes: int = Field(gt=0)
@@ -50,6 +52,7 @@ class InventoryProjectCreate(BaseModel):
 
 
 class ProjectSummary(BaseModel):
+    shared_pool_id: int | None = None
     model_config = ConfigDict(from_attributes=True)
     id: int
     name: str

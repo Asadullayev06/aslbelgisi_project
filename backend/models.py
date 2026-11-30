@@ -44,8 +44,29 @@ class User(Base):
     )
 
 
+class SharedPool(Base):
+    __tablename__ = "shared_pools"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    product_name: Mapped[str] = mapped_column(Text, nullable=False)
+    __table_args__ = (UniqueConstraint("name", "product_name", name="uq_shared_pool_name_product"),)
+
+
+class SharedPoolCode(Base):
+    __tablename__ = "shared_pool_codes"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    pool_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("shared_pools.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    code: Mapped[str] = mapped_column(Text, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("pool_id", "kind", "code", name="uq_shared_pool_code"),
+        CheckConstraint("kind IN ('km', 'sscc')", name="ck_shared_pool_kind"),
+    )
+
+
 class Project(Base):
     __tablename__ = "projects"
+    shared_pool_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("shared_pools.id", ondelete="RESTRICT"), nullable=True, index=True)
     id:                  Mapped[int]      = mapped_column(BigInteger, primary_key=True)
     name:                Mapped[str]      = mapped_column(Text, nullable=False)
     product_name:        Mapped[str]      = mapped_column(Text, nullable=False)

@@ -59,7 +59,7 @@ def validate_ready(sess: Session, project_id: int) -> dict:
             KmPool.project_id == project_id, KmPool.status == "pending"
         )
     ).scalar_one())
-    if pending_kms:
+    if pending_kms and not project.shared_pool_id:
         reasons.append(f"{pending_kms} ta KM skanerlanmagan")
 
     full_planned = project.total_boxes - (1 if project.has_loose else 0)
@@ -80,6 +80,12 @@ def validate_ready(sess: Session, project_id: int) -> dict:
         if loose_closed == 0:
             reasons.append("loose paket hali yopilmagan")
 
+    if project.shared_pool_id:
+        malformed = sess.execute(select(Box.id).outerjoin(KmPool, KmPool.box_id == Box.id)
+            .where(Box.project_id == project_id).group_by(Box.id, Box.capacity)
+            .having(func.count(KmPool.id) != Box.capacity)).first()
+        if malformed:
+            reasons.append("yopilgan qutidagi KM soni rejaga mos emas")
     return {"ok": not reasons, "reasons": reasons}
 
 

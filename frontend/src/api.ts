@@ -1,5 +1,5 @@
 import type {
-  AdminUser, BoxContents, LoginEventRow, ProjectSummary, ScanResponse, ScanBatchResponse, ScanEventOut,
+  SharedPoolSummary, AdminUser, BoxContents, LoginEventRow, ProjectSummary, ScanResponse, ScanBatchResponse, ScanEventOut,
   ScanState, SearchResponse, SubmitResponse, ValidateResult,
   StockRegisterResp, StockStatusResp, StockResultResp, StockVerifyResp,
   InspectorLookupResp,
@@ -109,7 +109,9 @@ export const api = {
 
   getProject: (id: number) => req<ScanState>(`/api/projects/${id}`),
 
+  sharedPool: (id: number) => req<SharedPoolSummary>(`/api/projects/${id}/shared-pool`),
   createProject: (body: {
+    shared_pool?: boolean; shared_pool_id?: number;
     name: string; product_name: string; total_boxes: number; per_box: number;
     has_loose: boolean; loose_qty: number;
     series: string;

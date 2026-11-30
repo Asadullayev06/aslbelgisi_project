@@ -1,3 +1,4 @@
+import { SharedPoolPanel } from "@/components/SharedPoolPanel";
 import { KmUtilisation } from "@/pages/KmUtilisation";
 import { useCallback, useEffect, useState } from "react";
 import { Boxes, Plus, LogOut, Shield, HardHat, ScanBarcode, Package, ArrowRight, ScanLine, Layers, Search, ClipboardList, ArrowLeft, Settings, Trash2, Pencil, Check, X, Sun, Moon, Barcode, Printer, ShoppingCart } from "lucide-react";
@@ -1109,6 +1110,7 @@ function ProductGroupRow({ group, isOpen, submittedCount, onToggle, onOpen,
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <Badge tone="accent">{group.projects.length} seriya</Badge>
+            {group.projects[0]?.shared_pool_id && <Badge tone="neutral">Umumiy kodlar</Badge>}
             {submittedCount > 0 && (
               <Badge tone="success">{submittedCount} yuborilgan</Badge>
             )}
@@ -1122,6 +1124,7 @@ function ProductGroupRow({ group, isOpen, submittedCount, onToggle, onOpen,
 
       {isOpen && (
         <div className="border-t border-border bg-surface/40 p-3 flex flex-col gap-2">
+          {group.projects[0]?.shared_pool_id && <SharedPoolPanel projectId={group.projects[0].id} />}
           {group.projects.map(p => (
             <SeriesRow key={p.id} p={p} onOpen={onOpen} onChanged={onChanged} />
           ))}

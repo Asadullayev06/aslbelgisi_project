@@ -108,6 +108,7 @@ export interface LoginEventRow {
 }
 
 export interface ProjectPlan {
+  shared_pool_id?: number | null;
   id: number;
   name: string;
   product_name: string;
@@ -131,6 +132,7 @@ export interface ProjectPlan {
 // (ProjectSummary carries the same two ASL-gate fields below.)
 
 export interface ProjectSummary {
+  shared_pool_id?: number | null;
   id: number;
   name: string;
   product_name: string;
@@ -452,4 +454,11 @@ export interface CustomAggRunBody {
   sscc_start?: number;
   sscc_uploaded?: string[];
   mode: "dry_run" | "submit";
+}
+
+export interface SharedPoolSummary {
+  id: number; name: string; product_name: string;
+  km: { total: number; used: number; remaining: number; preview: string[] };
+  sscc: { total: number; used: number; remaining: number; preview: string[] };
+  claimed_km: number; all_used: boolean;
 }
