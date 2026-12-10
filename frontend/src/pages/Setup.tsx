@@ -8,7 +8,10 @@ import { Toaster, useFlashes } from "@/components/ui/Toast";
 import { api } from "@/api";
 import type { ProjectSummary } from "@/types";
 
+type SeriesPlan = { series: string; total_boxes: number; km_quantity: number; has_loose: boolean; loose_qty: number };
+
 interface Props {
+  onGroupCreated: () => void;
   onCreated: (projectId: number) => void;
   onCancel: () => void;
   /** When present, the admin came here via "Yangi seriya" from an existing
@@ -22,8 +25,10 @@ interface Props {
   pickFromExisting?: boolean;
 }
 
-export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFromExisting }: Props) {
+export function Setup({ onCreated, onGroupCreated, onCancel, presetName, presetProduct, pickFromExisting }: Props) {
   const [sharedMode, setSharedMode] = useState(false);
+  const [seriesPlans, setSeriesPlans] = useState<SeriesPlan[]>([]);
+  const [sharedKm, setSharedKm] = useState(10000);
   const isAdditional = !!(presetName || presetProduct);
   const [name, setName]                     = useState(presetName || "");
   const [productName, setProductName]       = useState(presetProduct || "");
@@ -83,8 +88,23 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
   const inheritedPool = existing?.find(g => g.name === name.trim() && g.product_name === productName.trim())?.shared_pool_id;
   const dropdownLocked = pickFromExisting && !!pickedKey;
 
-  const fullBoxes  = Math.max(0, totalBoxes - (hasLoose ? 1 : 0));
-  const plannedKm  = fullBoxes * perBox + (hasLoose ? looseQty : 0);
+  const batchMode = sharedMode && !inheritedPool;
+  const looseCount = batchMode ? seriesPlans.filter(r => r.has_loose).length : (hasLoose ? 1 : 0);
+  const fullBoxes = Math.max(0, totalBoxes - looseCount);
+  const plannedKm = batchMode ? sharedKm : fullBoxes * perBox + (hasLoose ? looseQty : 0);
+  const seriesBoxes = seriesPlans.reduce((sum, row) => sum + row.total_boxes, 0);
+  const seriesKm = seriesPlans.reduce((sum, row) => sum + row.km_quantity, 0);
+  const rowExpected = (r: SeriesPlan) => (r.total_boxes - (r.has_loose ? 1 : 0)) * perBox + (r.has_loose ? r.loose_qty : 0);
+  function updateSeries(index: number, patch: Partial<SeriesPlan>) {
+    setSeriesPlans(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row));
+  }
+  function toggleShared(on: boolean) {
+    if (on && !seriesPlans.length) {
+      setSharedKm(plannedKm);
+      setSeriesPlans([{ series, total_boxes: totalBoxes, km_quantity: plannedKm, has_loose: hasLoose, loose_qty: hasLoose ? looseQty : 0 }]);
+    }
+    setSharedMode(on);
+  }
 
   const kmLoaded   = useMemo(
     () => kmText.split(/\r?\n/).filter(l => l.trim().length >= 20).length,
@@ -94,6 +114,24 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
     () => boxText.split(/\r?\n/).filter(l => l.trim().length >= 18).length,
     [boxText],
   );
+
+  const planErrors: string[] = [];
+  if (batchMode) {
+    if (![totalBoxes, perBox, sharedKm].every(n => Number.isInteger(n) && n > 0)) planErrors.push("Loyiha miqdorlari musbat butun son bo'lishi kerak");
+    if (!seriesPlans.length) planErrors.push("Kamida bitta seriya kiriting");
+    const names = new Set<string>();
+    seriesPlans.forEach((row, i) => {
+      const label = row.series.trim() || `${i + 1}-seriya`;
+      if (!row.series.trim() || names.has(row.series.trim())) planErrors.push(`${label}: seriya nomi bo'sh yoki takrorlangan`);
+      names.add(row.series.trim());
+      if (![row.total_boxes, row.km_quantity].every(n => Number.isInteger(n) && n > 0)) planErrors.push(`${label}: quti va KM soni musbat butun son bo'lishi kerak`);
+      if (row.has_loose && (!Number.isInteger(row.loose_qty) || row.loose_qty < 1 || row.loose_qty >= perBox)) planErrors.push(`${label}: loose miqdori 1–${perBox - 1} bo'lishi kerak`);
+      if (row.km_quantity !== rowExpected(row)) planErrors.push(`${label}: quti rejasiga ko'ra ${rowExpected(row)} KM bo'lishi kerak`);
+    });
+    if (seriesBoxes !== totalBoxes) planErrors.push(`Seriyalar qutisi ${seriesBoxes}, loyiha rejasi ${totalBoxes}`);
+    if (seriesKm !== sharedKm) planErrors.push(`Seriyalar KM soni ${seriesKm}, loyiha rejasi ${sharedKm}`);
+    if (kmLoaded !== sharedKm || boxLoaded !== totalBoxes) planErrors.push(`Yuklangan KM ${kmLoaded}/${sharedKm}, SSCC ${boxLoaded}/${totalBoxes} — aniq teng bo'lishi kerak`);
+  }
 
   async function mergeFile(kind: "km" | "box", file: File) {
     try {
@@ -125,16 +163,24 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
       push("err", "Loyiha nomi va mahsulot to'ldirilishi kerak");
       return;
     }
-    if (!series.trim()) {
+    if (!batchMode && !series.trim()) {
       push("err", "Seriya (batch) kiritilishi shart");
       return;
     }
-    if (seriesClash) {
+    if (!batchMode && seriesClash) {
       push("err", `Seriya "${series.trim()}" bu mahsulotda allaqachon mavjud`);
       return;
     }
+    if (batchMode && planErrors.length) { push("err", planErrors.join(" · ")); return; }
     setBusy(true);
     try {
+      if (batchMode) {
+        await api.createSharedProject({ name, product_name: productName, total_boxes: totalBoxes,
+          per_box: perBox, total_km: sharedKm, series_plans: seriesPlans.map(r => ({ ...r, series: r.series.trim(), loose_qty: r.has_loose ? r.loose_qty : 0 })),
+          km_codes_text: kmText, box_codes_text: boxText });
+        onGroupCreated();
+        return;
+      }
       const state = await api.createProject({
         name, product_name: productName,
         total_boxes: totalBoxes, per_box: perBox,
@@ -227,6 +273,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
           </div>
         )}
 
+        {!batchMode && <>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <Field label="Seriya (batch) *"
                  hint={seriesClash
@@ -238,6 +285,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
           </Field>
         </div>
 
+        </>}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <Field label="Umumiy qutilar soni (loose bilan birga)"
                  hint="masalan 42 — shundan 41 to'liq + 1 loose">
@@ -250,6 +298,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
           </Field>
         </div>
 
+        {batchMode ? <div className="mt-4"><Field label="Umumiy KM soni (barcha seriyalar)" hint="Pastdagi seriyalar va yuklangan KM ro'yxati shu miqdorga aniq teng bo'lishi kerak"><Input type="number" min={1} value={sharedKm} onChange={e => setSharedKm(Number(e.target.value))} /></Field></div> : <>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4 items-end">
           <label className="flex items-center gap-3 h-11">
             <input type="checkbox" className="size-4 accent-[hsl(var(--accent))]"
@@ -264,6 +313,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
           )}
         </div>
 
+        </>}
         <div className="mt-3 text-xs text-muted">
           MOD (businessPlaceId), productionOrderId, INN va API kalit — ish
           tugagach, ASL Belgisi ga yuborish oynasida so'raladi.
@@ -273,23 +323,41 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
           <Stat label="Umumiy qutilar" value={totalBoxes} tone="text" />
           <Stat label="To'liq qutilar" value={fullBoxes}  tone="text" />
           <Stat label="Har birida"      value={perBox}     tone="text" />
-          <Stat label="Loose paket"     value={hasLoose ? `bor · ${looseQty}` : "yo'q"} tone="text" />
-          <Stat label={`Jami reja (${fullBoxes}×${perBox}${hasLoose ? ` + ${looseQty}` : ""})`}
+          <Stat label="Loose paket" value={batchMode ? `${looseCount} ta` : hasLoose ? `bor: ${looseQty}` : "yo'q"} tone="text" />
+          <Stat label={batchMode ? "Loyiha jami KM rejasi" : `Jami reja (${fullBoxes} x ${perBox}${hasLoose ? ` + ${looseQty}` : ""})`}
                 value={plannedKm} tone="accent" />
         </div>
       </Card>
 
       <div className="mb-4 rounded-xl border border-accent/30 bg-surface p-4">
         {inheritedPool ? <p className="text-accent font-semibold">Bu seriya loyiha umumiy KM va SSCC ro'yxatidan foydalanadi. Qayta yuklash kerak emas. Boshqa seriyada ishlatilgan kod rad etiladi.</p> :
-        <label className="flex items-start gap-3"><input type="checkbox" checked={sharedMode} onChange={e => setSharedMode(e.target.checked)} disabled={isAdditional || !!pickedKey} /><span><b>Loyiha darajasida umumiy KM va SSCC ro'yxati</b><br /><span className="text-sm text-muted">Yangi loyiha uchun: barcha seriyalarning kodlarini bir marta yuklang. Keyingi seriyalar shu ro'yxatdan foydalanadi. Belgilanmasa, hozirgi alohida ro'yxat tartibi saqlanadi.</span></span></label>}
+        <label className="flex items-start gap-3"><input type="checkbox" checked={sharedMode} onChange={e => toggleShared(e.target.checked)} disabled={isAdditional || !!pickedKey} /><span><b>Loyiha darajasida umumiy KM va SSCC ro'yxati</b><br /><span className="text-sm text-muted">Barcha seriyalarni pastda rejalashtiring va umumiy kodlarni bir marta yuklang. Har bir seriya alohida ish jarayoniga ega bo'ladi. Belgilanmasa, hozirgi alohida ro'yxat tartibi saqlanadi.</span></span></label>}
       </div>
+      {batchMode && <Card className="mb-4">
+        <CardHead title="Seriyalar rejasi" right={<Badge tone="accent">{seriesPlans.length} seriya</Badge>} />
+        <p className="text-sm text-muted mb-3">Har bir quti uchun bitta SSCC. To'liq quti sig'imi yuqoridagi {perBox} dona; loose quti har bir seriyada alohida belgilanadi.</p>
+        <div className="space-y-4">{seriesPlans.map((row, i) => <fieldset key={i} disabled={busy} className="rounded-lg border border-border p-3 space-y-3">
+          <legend className="text-sm font-bold">{i + 1}-seriya</legend>
+          <div className="grid gap-3 md:grid-cols-3">
+            <Field label="Seriya (batch)"><Input value={row.series} onChange={e => updateSeries(i, { series: e.target.value })} /></Field>
+            <Field label="SSCC / quti soni (loose bilan)"><Input type="number" min={1} value={row.total_boxes} onChange={e => updateSeries(i, { total_boxes: Number(e.target.value) })} /></Field>
+            <Field label="KM dona soni"><Input type="number" min={1} value={row.km_quantity} onChange={e => updateSeries(i, { km_quantity: Number(e.target.value) })} /></Field>
+          </div>
+          <div className="flex flex-wrap gap-4 items-center">
+            <label className="flex gap-2 items-center"><input type="checkbox" checked={row.has_loose} onChange={e => updateSeries(i, { has_loose: e.target.checked, loose_qty: 0 })} />Loose pack bor</label>
+            {row.has_loose && <Field label="Loose paketdagi KM soni"><Input type="number" min={1} max={perBox - 1} value={row.loose_qty} onChange={e => updateSeries(i, { loose_qty: Number(e.target.value) })} /></Field>}
+            <span className={row.km_quantity === rowExpected(row) ? "text-success text-sm" : "text-danger text-sm"}>Quti rejasiga ko'ra: {rowExpected(row)} KM</span>
+            <button disabled={seriesPlans.length === 1} className="text-danger text-sm disabled:opacity-40" onClick={() => setSeriesPlans(rows => rows.filter((_, n) => n !== i))}>Seriyani olib tashlash</button>
+          </div>
+        </fieldset>)}</div>
+        <Button className="mt-3" variant="outline" disabled={busy || seriesPlans.length >= 200} onClick={() => setSeriesPlans(rows => [...rows, { series: "", total_boxes: 1, km_quantity: perBox, has_loose: false, loose_qty: 0 }])}>+ Seriya qo'shish</Button>
+        <p className="mt-3 font-semibold">Seriyalar jami: {seriesBoxes} / {totalBoxes} quti · {seriesKm} / {sharedKm} KM</p>
+        {planErrors.length > 0 ? <ul role="status" className="mt-2 text-sm text-danger list-disc pl-5">{planErrors.map((error, i) => <li key={i}>{error}</li>)}</ul> : <p className="mt-2 text-success">Seriyalar va yuklangan kodlar loyiha rejasiga to'liq mos.</p>}
+      </Card>}
       {!inheritedPool && <>
       <div className="mb-3 rounded-lg border border-border bg-surface2/40 p-3 text-xs text-muted">
         <b className="text-text">{sharedMode ? "Umumiy loyiha: ikkala ro'yxat ham majburiy. Barcha seriyalar uchun jami kodlarni yuklang." : "Ikkalasi ham ixtiyoriy."}</b>{" "}
-        Agar KM ro'yxati yuklansangiz — skanerlashda faqat ro'yxatdagi
-        kodlar qabul qilinadi. Agar SSCC ro'yxati yuklansangiz — quti
-        yopilganda faqat ro'yxatdagi SSCC ishlaydi. Bo'sh qoldirsangiz —
-        istalgan kod qabul qilinadi (takrorlar baribir rad etiladi).
+        {batchMode ? "Yuklangan KM va SSCC soni yuqoridagi loyiha va seriyalar rejasiga aniq teng bo'lishi shart." : "Ro'yxat yuklansa, faqat undagi kodlar qabul qilinadi. Bo'sh qoldirilsa, istalgan kod qabul qilinadi; takrorlar rad etiladi."}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -299,8 +367,8 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
             right={
               <>
                 <Badge tone={kmLoaded === 0 ? "neutral"
-                              : kmLoaded >= plannedKm ? "success" : "warning"}>
-                  {kmLoaded === 0 ? "ixtiyoriy" : `${kmLoaded} / ${plannedKm}`}
+                              : (batchMode ? kmLoaded === plannedKm : kmLoaded >= plannedKm) ? "success" : "warning"}>
+                  {kmLoaded === 0 && !batchMode ? "ixtiyoriy" : `${kmLoaded} / ${plannedKm}`}
                 </Badge>
                 <Button variant="outline" size="sm"
                         onClick={() => kmFileRef.current?.click()}>
@@ -317,7 +385,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
             }
           />
           <Textarea rows={10} value={kmText} onChange={e => setKmText(e.target.value)}
-                    placeholder="Bo'sh qoldirsa — istalgan KM qabul qilinadi. Yuklansa — faqat ro'yxatdagilari." />
+                    placeholder={batchMode ? "Barcha seriyalar uchun KM kodlarni yuklang yoki kiriting" : "Bo'sh qoldirsa — istalgan KM qabul qilinadi. Yuklansa — faqat ro'yxatdagilari."} />
         </Card>
 
         <Card>
@@ -326,8 +394,8 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
             right={
               <>
                 <Badge tone={boxLoaded === 0 ? "neutral"
-                              : boxLoaded >= totalBoxes ? "success" : "warning"}>
-                  {boxLoaded === 0 ? "ixtiyoriy" : `${boxLoaded} / ${totalBoxes}`}
+                              : (batchMode ? boxLoaded === totalBoxes : boxLoaded >= totalBoxes) ? "success" : "warning"}>
+                  {boxLoaded === 0 && !batchMode ? "ixtiyoriy" : `${boxLoaded} / ${totalBoxes}`}
                 </Badge>
                 <Button variant="outline" size="sm"
                         onClick={() => boxFileRef.current?.click()}>
@@ -344,7 +412,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
             }
           />
           <Textarea rows={10} value={boxText} onChange={e => setBoxText(e.target.value)}
-                    placeholder="Bo'sh qoldirsa — istalgan SSCC ishlaydi. Yuklansa — faqat ro'yxatdagilari." />
+                    placeholder={batchMode ? "Barcha seriyalar uchun SSCC kodlarni yuklang yoki kiriting" : "Bo'sh qoldirsa — istalgan SSCC ishlaydi. Yuklansa — faqat ro'yxatdagilari."} />
         </Card>
       </div>
 
@@ -356,7 +424,7 @@ export function Setup({ onCreated, onCancel, presetName, presetProduct, pickFrom
         </div>
         <div className="flex gap-2">
           <Button variant="secondary" onClick={onCancel} disabled={busy}>Bekor</Button>
-          <Button variant="primary" size="lg" onClick={submit} disabled={busy}>
+          <Button variant="primary" size="lg" onClick={submit} disabled={busy || (batchMode && planErrors.length > 0)}>
             <Play className="size-4" /> {busy ? "Yaratilmoqda…" : "Ishni boshlash"}
           </Button>
         </div>

@@ -30,6 +30,25 @@ class ProjectCreate(BaseModel):
     box_codes_text: str = ""     # newline-separated (raw)
 
 
+class SharedSeriesPlan(BaseModel):
+    series: str = Field(min_length=1)
+    total_boxes: int = Field(gt=0)
+    km_quantity: int = Field(gt=0)
+    has_loose: bool = False
+    loose_qty: int = Field(default=0, ge=0)
+
+
+class SharedProjectCreate(BaseModel):
+    name: str = Field(min_length=1)
+    product_name: str = Field(min_length=1)
+    total_boxes: int = Field(gt=0)
+    per_box: int = Field(gt=0)
+    total_km: int = Field(gt=0)
+    series_plans: list[SharedSeriesPlan] = Field(min_length=1, max_length=200)
+    km_codes_text: str
+    box_codes_text: str
+
+
 class InventoryProjectCreate(BaseModel):
     """One inventory SERIES = one project, grouped by (name, product) — the
     same structure as aggregation. Each series independently chooses its mode:

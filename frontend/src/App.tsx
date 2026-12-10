@@ -190,7 +190,7 @@ function ClassicShell({ route, setRoute }: {
   setRoute: (r: Route) => void;
 }) {
   if (route.kind === "setup") {
-    return <Setup onCreated={id => setRoute({ kind: "scan", projectId: id })}
+    return <Setup onGroupCreated={() => setRoute({ kind: "picker" })} onCreated={id => setRoute({ kind: "scan", projectId: id })}
                   onCancel={() => setRoute({ kind: "picker" })}
                   presetName={route.presetName}
                   presetProduct={route.presetProduct}

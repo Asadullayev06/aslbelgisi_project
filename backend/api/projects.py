@@ -26,6 +26,7 @@ from ..schemas import (
     InventoryProjectCreate,
     ParseFileResult,
     ProjectCreate,
+    SharedProjectCreate,
     ProjectSummary,
     ScanState,
 )
@@ -386,3 +387,51 @@ def shared_pool_remaining(project_id: int, kind: Literal["km", "sscc"], sess: Se
         SharedPoolCode.kind == kind, ~SharedPoolCode.code.in_(used)).order_by(SharedPoolCode.code)).scalars()
     return Response("\n".join(rows), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="remaining_{kind}.txt"'})
+
+
+@router.post("/shared-batch", response_model=list[ProjectSummary], status_code=201)
+def create_shared_batch(body: SharedProjectCreate, sess: Session = Depends(get_session), u: User = Depends(require_admin)):
+    """Validate all series and manifests first, then create the entire loyiha atomically."""
+    from sqlalchemy.exc import IntegrityError
+    name, product = body.name.strip(), body.product_name.strip()
+    if not name or not product:
+        raise HTTPException(400, "Loyiha va mahsulot nomini kiriting")
+    seen = set()
+    for row in body.series_plans:
+        series = row.series.strip()
+        if not series or series in seen:
+            raise HTTPException(400, "Seriya nomi bo'sh yoki takrorlangan")
+        seen.add(series)
+        if row.has_loose and not (0 < row.loose_qty < body.per_box):
+            raise HTTPException(400, f"{series}: loose dona soni 1 dan to'liq quti sig'imigacha (sig'imdan kichik) bo'lishi kerak")
+        if not row.has_loose and row.loose_qty != 0:
+            raise HTTPException(400, f"{series}: loose belgilanmagan bo'lsa, loose dona soni 0 bo'lishi kerak")
+        expected = (row.total_boxes - int(row.has_loose)) * body.per_box + row.loose_qty
+        if row.km_quantity != expected:
+            raise HTTPException(400, f"{series}: KM soni {expected} bo'lishi kerak, kiritilgan {row.km_quantity}")
+    if sum(row.total_boxes for row in body.series_plans) != body.total_boxes:
+        raise HTTPException(400, "Seriyalar SSCC/quti soni loyiha umumiy quti soniga teng emas")
+    if sum(row.km_quantity for row in body.series_plans) != body.total_km:
+        raise HTTPException(400, "Seriyalar KM soni loyiha umumiy KM soniga teng emas")
+    kms = parse_manifest(body.km_codes_text, "km")
+    boxes = parse_manifest(body.box_codes_text, "sscc")
+    if len(kms) != body.total_km or len(boxes) != body.total_boxes:
+        raise HTTPException(400, f"Yuklangan kodlar rejaga teng bo'lishi shart: KM {len(kms)}/{body.total_km}, SSCC {len(boxes)}/{body.total_boxes}")
+    if sess.scalar(select(Project.id).where(Project.name == name, Project.product_name == product, Project.mode == "aggregation").limit(1)) or sess.scalar(select(SharedPool.id).where(SharedPool.name == name, SharedPool.product_name == product)):
+        raise HTTPException(409, "Bu loyiha allaqachon mavjud. Yaratilgan seriyalarni ro'yxatdan oching")
+    try:
+        with sess.begin_nested():
+            pool = SharedPool(name=name, product_name=product)
+            sess.add(pool); sess.flush()
+            _bulk_insert_ignore(sess, SharedPoolCode,
+                [{"pool_id": pool.id, "kind": kind, "code": c} for kind, codes in (("km", kms), ("sscc", boxes)) for c in codes],
+                ["pool_id", "kind", "code"])
+            projects = [Project(name=name, product_name=product, series=row.series.strip(),
+                total_boxes=row.total_boxes, per_box=body.per_box, has_loose=row.has_loose,
+                loose_qty=row.loose_qty, shared_pool_id=pool.id, open_km_pool=False,
+                open_box_pool=False, mode="aggregation", status="active", created_by=u.id)
+                for row in body.series_plans]
+            sess.add_all(projects); sess.flush()
+    except IntegrityError as exc:
+        raise HTTPException(409, "Loyiha yaratilmadi: shu nom bilan loyiha mavjud bo'lishi mumkin. Ro'yxatni yangilang") from exc
+    return projects

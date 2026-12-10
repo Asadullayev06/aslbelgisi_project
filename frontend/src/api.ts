@@ -110,6 +110,11 @@ export const api = {
   getProject: (id: number) => req<ScanState>(`/api/projects/${id}`),
 
   sharedPool: (id: number) => req<SharedPoolSummary>(`/api/projects/${id}/shared-pool`),
+  createSharedProject: (body: {
+    name: string; product_name: string; total_boxes: number; per_box: number; total_km: number;
+    series_plans: { series: string; total_boxes: number; km_quantity: number; has_loose: boolean; loose_qty: number }[];
+    km_codes_text: string; box_codes_text: string;
+  }) => req<ProjectSummary[]>("/api/projects/shared-batch", { method: "POST", body: JSON.stringify(body) }),
   createProject: (body: {
     shared_pool?: boolean; shared_pool_id?: number;
     name: string; product_name: string; total_boxes: number; per_box: number;
