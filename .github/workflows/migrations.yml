@@ -1,0 +1,101 @@
+name: Migration integrity
+
+on:
+  pull_request:
+    paths:
+      - 'alembic/**'
+      - 'alembic.ini'
+      - 'backend/config.py'
+      - 'backend/db.py'
+      - 'backend/models.py'
+      - 'requirements.txt'
+      - 'tests/test_alembic_revisions.py'
+      - '.github/workflows/migrations.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'alembic/**'
+      - 'alembic.ini'
+      - 'backend/config.py'
+      - 'backend/db.py'
+      - 'backend/models.py'
+      - 'requirements.txt'
+      - 'tests/test_alembic_revisions.py'
+      - '.github/workflows/migrations.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: migration_test
+          POSTGRES_PASSWORD: migration_test
+          POSTGRES_DB: migration_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U migration_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://migration_test:migration_test@localhost:5432/migration_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install migration dependencies
+        run: python -m pip install 'alembic>=1.13' 'sqlalchemy>=2.0.30' 'psycopg[binary,pool]>=3.1.18' 'pydantic-settings>=2.2' 'bcrypt>=4.1'
+      - name: Check revision graph
+        run: python -m unittest discover -s tests -p test_alembic_revisions.py
+      - name: Fresh database upgrade
+        run: alembic upgrade head
+      - name: Existing shared-pools database upgrade
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+
+          # A separate, disposable DB represents the previously released schema.
+          with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE legacy_migration_test")
+          PY
+          export DATABASE_URL="postgresql://migration_test:migration_test@localhost:5432/legacy_migration_test"
+          alembic upgrade 0014
+          python - <<'PY'
+          import os
+          import psycopg
+
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              pool_id = conn.execute(
+                  "INSERT INTO shared_pools (name, product_name) VALUES (%s, %s) RETURNING id",
+                  ("migration-test", "existing product"),
+              ).fetchone()[0]
+              conn.execute(
+                  "INSERT INTO shared_pool_codes (pool_id, kind, code) VALUES (%s, %s, %s)",
+                  (pool_id, "km", "existing-code"),
+              )
+          PY
+          alembic upgrade head
+          alembic upgrade head
+          python - <<'PY'
+          import os
+          import psycopg
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+
+          expected_head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [(expected_head,)]
+              assert conn.execute("SELECT product_name FROM shared_pools WHERE name = 'migration-test'").fetchone() == ("existing product",)
+              assert conn.execute("SELECT code FROM shared_pool_codes").fetchone() == ("existing-code",)
+              for table in ("certification_projects", "certification_series", "certification_codes"):
+                  assert conn.execute("SELECT to_regclass(%s) IS NOT NULL", (table,)).fetchone()[0], table
+          PY
