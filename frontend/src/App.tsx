@@ -23,6 +23,7 @@ import { SetupReporting } from "@/pages/SetupReporting";
 import { ScanReporting } from "@/pages/ScanReporting";
 import { BoxCheck } from "@/pages/BoxCheck";
 import { SetupBoxCheck } from "@/pages/SetupBoxCheck";
+import { Certification } from "@/pages/Certification";
 import { api, setUnauthorizedHandler } from "@/api";
 import { AuthContext, isAdmin, useAuth, type User } from "@/auth";
 import { useDesign, DesignSwitch } from "@/design";
@@ -52,6 +53,7 @@ type Route =
   | { kind: "bcPicker" }
   | { kind: "bcSetup"; presetName?: string; presetProduct?: string }
   | { kind: "bcScan"; projectId: number }
+  | { kind: "certification" }
   | { kind: "admin" };
 
 export default function App() {
@@ -129,6 +131,7 @@ function destToRoute(dest: NavDest): Route {
     case "inventory":   return { kind: "invPicker" };
     case "reporting":   return { kind: "repPicker" };
     case "boxcheck":    return { kind: "bcPicker" };
+    case "certification": return { kind: "certification" };
     case "stock":       return { kind: "stock" };
     case "kmUtilisation": return { kind: "kmUtilisation" };
     case "kmOrders":    return { kind: "kmOrders" };
@@ -149,6 +152,7 @@ function activeKeyFor(route: Route): NavDest | null {
     case "invPicker": case "invSetup": case "invScan": return "inventory";
     case "repPicker": case "repSetup": case "repScan": return "reporting";
     case "bcPicker": case "bcSetup": case "bcScan":  return "boxcheck";
+    case "certification": return "certification";
     case "stock":                                    return "stock";
     case "kmUtilisation": return "kmUtilisation";
     case "kmOrders":                                 return "kmOrders";
@@ -170,6 +174,7 @@ function titleFor(route: Route): string {
     case "invPicker": case "invSetup": case "invScan": return "Inventarizatsiya";
     case "repPicker": case "repSetup": case "repScan": return "Hisobot";
     case "bcPicker": case "bcSetup": case "bcScan":  return "Quti tekshiruvi";
+    case "certification": return "Sertifikat / Akt";
     case "stock":                                    return "GTIN Ostatok";
     case "kmUtilisation": return "KM qo\'llash";
     case "kmOrders":                                 return "KM kod sotib olish";
@@ -298,6 +303,9 @@ function ClassicShell({ route, setRoute }: {
   if (route.kind === "bcScan") {
     return <BoxCheck projectId={route.projectId}
                      onExit={() => setRoute({ kind: "bcPicker" })} />;
+  }
+  if (route.kind === "certification") {
+    return <Certification onExit={() => setRoute({ kind: "home" })} />;
   }
   return <Home onAggregation={() => setRoute({ kind: "modeChooser" })}
                onStock={() => setRoute({ kind: "stock" })}

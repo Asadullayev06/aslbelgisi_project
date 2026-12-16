@@ -22,7 +22,7 @@ from .api import (
     bartender as bartender_api,
     box_check as box_check_api,
     custom_agg, gtin_stock, inspector, km_orders, km_utilisation, projects,
-    reporting as reporting_api, scanning,
+    reporting as reporting_api, certification as certification_api, scanning,
     search as search_api, sscc as sscc_api, submissions, users as users_api,
 )
 
@@ -52,6 +52,7 @@ app.include_router(sscc_api.router)
 app.include_router(bartender_api.router)
 app.include_router(asl_companies_api.router)
 app.include_router(reporting_api.router)
+app.include_router(certification_api.router)
 app.include_router(box_check_api.router)
 
 

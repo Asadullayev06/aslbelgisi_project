@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import {
-  Package, ClipboardList, Layers, Boxes, ScanBarcode, ScanLine, Search,
+  Package, ClipboardList, Layers, Boxes, FileCheck2, ScanBarcode, ScanLine, Search,
   Barcode, Printer, Settings, LogOut, Sun, Moon, LayoutDashboard, Shield, HardHat, ShoppingCart,
 } from "lucide-react";
 import { useAuth, isAdmin } from "@/auth";
@@ -9,7 +9,7 @@ import { GlassLens } from "@/components/LiquidGlassNav";
 import { cn } from "@/lib/utils";
 
 export type NavDest =
-  | "home" | "aggregation" | "inventory" | "reporting" | "boxcheck"
+  | "home" | "aggregation" | "inventory" | "reporting" | "boxcheck" | "certification"
   | "stock" | "inspector" | "custom" | "search" | "sscc" | "bartender" | "kmOrders" | "kmUtilisation" | "admin";
 
 interface Props {
@@ -26,6 +26,7 @@ const MAIN: NavItem[] = [
   { key: "inventory",   label: "Inventarizatsiya", icon: <ClipboardList className="size-[18px]" /> },
   { key: "reporting",   label: "Hisobot",          icon: <Layers className="size-[18px]" /> },
   { key: "boxcheck",    label: "Quti tekshiruvi",  icon: <Boxes className="size-[18px]" /> },
+  { key: "certification", label: "Sertifikat / Akt", icon: <FileCheck2 className="size-[18px]" /> },
 ];
 const TOOLS: NavItem[] = [
   { key: "kmUtilisation", label: "KM qo\'llash", icon: <ScanLine className="size-[18px]" /> },

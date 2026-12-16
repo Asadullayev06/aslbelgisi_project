@@ -13,6 +13,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Text,
+    LargeBinary,
     UniqueConstraint,
     func,
 )
@@ -407,6 +408,40 @@ class BoxCheckScan(Base):
             name="ck_box_check_scans_verdict",
         ),
         Index("ix_box_check_scans_check", "box_check_id", "scanned_at"),
+    )
+
+
+class CertificationProject(Base):
+    """Certificate-lab act and the marking codes received with it."""
+    __tablename__ = "certification_projects"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    product_name: Mapped[str] = mapped_column(Text, nullable=False)
+    act_filename: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    act_content_type: Mapped[str] = mapped_column(Text, nullable=False, default="application/octet-stream")
+    act_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, default=b"")
+    created_by: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class CertificationSeries(Base):
+    __tablename__ = "certification_series"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("certification_projects.id", ondelete="CASCADE"), nullable=False)
+    series: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (UniqueConstraint("project_id", "series", name="uq_certification_series"),)
+
+
+class CertificationCode(Base):
+    __tablename__ = "certification_codes"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    series_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("certification_series.id", ondelete="CASCADE"), nullable=False)
+    code: Mapped[str] = mapped_column(Text, nullable=False)
+    raw: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (
+        UniqueConstraint("series_id", "code", name="uq_certification_code"),
+        Index("ix_certification_codes_series", "series_id"),
     )
 
 

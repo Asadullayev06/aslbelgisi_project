@@ -46,9 +46,12 @@ async function req<T>(path: string, init: RequestInit = {},
   }
   let res: Response;
   try {
+    const headers = init.body instanceof FormData
+      ? { ...(init.headers || {}) }
+      : { "Content-Type": "application/json", ...(init.headers || {}) };
     res = await fetch(path, {
       credentials: "include",   // send/receive the auth cookie
-      headers: { "Content-Type": "application/json", ...(init.headers || {}) },
+      headers,
       ...init,
       ...(ctl ? { signal: ctl.signal } : {}),
     });
@@ -192,6 +195,25 @@ export const api = {
       if (plain) filename = plain[1];
     }
     return { blob: await r.blob(), filename };
+  },
+
+  certificationList: () => req<any[]>("/api/certification/projects"),
+  certificationCreate: (product_name: string) =>
+    req<any>("/api/certification/projects", { method: "POST", body: JSON.stringify({ product_name }) }),
+  certificationUploadAct: async (id: number, file: File) => {
+    const fd = new FormData(); fd.append("file", file);
+    return req<any>(`/api/certification/projects/${id}/act`, { method: "POST", body: fd });
+  },
+  certificationAddSeries: (id: number, series: string, codes_text: string) =>
+    req<any>(`/api/certification/projects/${id}/series`, { method: "POST", body: JSON.stringify({ series, codes_text }) }),
+  certificationUploadCodes: async (seriesId: number, file: File) => {
+    const fd = new FormData(); fd.append("file", file);
+    return req<any>(`/api/certification/series/${seriesId}/upload`, { method: "POST", body: fd });
+  },
+  certificationExport: async (seriesId: number): Promise<Blob> => {
+    const r = await fetch(`/api/certification/series/${seriesId}/export`, { credentials: "include" });
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    return r.blob();
   },
 
   // SSCC / internal box label generator
