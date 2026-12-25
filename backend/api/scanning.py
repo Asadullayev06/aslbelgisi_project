@@ -45,6 +45,23 @@ def _excel_safe_code(value: str) -> str:
     )
 
 
+def _export_km_with_separators(raw: str, identity: str) -> tuple[str, str]:
+    """Format the verified 01/21/91/92 layout for Excel without altering data.
+
+    Excel XML cannot contain GS (U+001D) directly; _x001D_ is the reversible
+    representation used in the supplied workbook. Only the verified fixed-length
+    layout is repaired; all other values remain unchanged and are flagged.
+    """
+    value = str(raw or identity)
+    normalized = re.sub(r"_x001[dD]_", "\x1d", value)
+    match = re.fullmatch(r"(01[0-9]{14}21[^\x00-\x1f]{13})(\x1d?)(91[^\x00-\x1f]{4})(\x1d?)(92[^\x00-\x1f]{44})", normalized)
+    if not match or match.group(1) != identity:
+        return _excel_safe_code(value), "Tekshirish: to'liq format aniqlanmadi"
+    fixed = "\x1d".join((match.group(1), match.group(3), match.group(5)))
+    status = "GS saqlangan" if match.group(2) and match.group(4) else "GS tiklangan: format bo'yicha"
+    return _excel_safe_code(fixed), status
+
+
 def _wrap(res: dict, sess: Session, project_id: int, user_id: int) -> ScanResponse:
     try:
         state = build_state(sess, project_id, user_id)
@@ -451,10 +468,10 @@ def agg_export(project_id: int,
     wb = Workbook()
     ws = wb.active
     ws.title = "Kodlar"
-    ws.append(["Skanerlangan kod (raw)", "KM kodi", "Quti (SSCC)", "Loose", "Holat"])
+    ws.append(["Skanerlangan kod (raw)", "KM kodi", "Quti (SSCC)", "Loose", "Holat", "GS holati"])
     header_font = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="1F6F5C")
-    for col in range(1, 6):
+    for col in range(1, 7):
         c = ws.cell(row=1, column=col)
         c.font = header_font; c.fill = fill
         c.alignment = Alignment(horizontal="left")
@@ -464,13 +481,13 @@ def agg_export(project_id: int,
 
     for km, sscc, is_loose, status in rows:
         holat = "yopilgan qutida" if status == "aggregated" else "ochiq qutida"
-        raw = _excel_safe_code(raw_by_km.get(km) or km)
+        raw, gs_status = _export_km_with_separators(raw_by_km.get(km) or km, km)
         ri = ws.max_row + 1
-        ws.append([str(raw), str(km), str(sscc or ""), "ha" if is_loose else "", holat])
+        ws.append([str(raw), str(km), str(sscc or ""), "ha" if is_loose else "", holat, gs_status])
         for cc in (1, 2, 3):
             ws.cell(row=ri, column=cc).number_format = "@"
 
-    for i, w in enumerate([64, 34, 24, 8, 16], start=1):
+    for i, w in enumerate([64, 34, 24, 8, 16, 38], start=1):
         ws.column_dimensions[_col(i)].width = w
 
     buf = io.BytesIO()
